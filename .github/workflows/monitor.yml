@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "3,8,13,18,23,28,33,38,43,48,53,58 * * * *"
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/independent-monitor-tick.json]
 
 permissions:
   contents: write
@@ -20,24 +23,55 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Validate an independent timer request
+        id: timer
+        if: github.event_name == 'push'
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+
+          tick = json.loads(Path('.github/independent-monitor-tick.json').read_text())
+          if tick.get('mode') == 'dry-test':
+              print('Timer test reached GitHub Actions; no releases fetched or sent.')
+          else:
+              if tick.get('mode') != 'run':
+                  raise SystemExit('Invalid independent timer request.')
+              when = datetime.fromisoformat(tick['scheduled_utc'].replace('Z', '+00:00'))
+              lag = datetime.now(timezone.utc) - when
+              if not timedelta(0) <= lag <= timedelta(minutes=20):
+                  raise SystemExit('Independent timer request is early or expired.')
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+                  print('approved=true', file=f)
+          PY
 
       - name: Set up Python
+        if: github.event_name != 'push' || steps.timer.outputs.approved == 'true'
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        if: github.event_name != 'push' || steps.timer.outputs.approved == 'true'
         run: pip install -r requirements.txt
 
       - name: Show browser version
+        if: github.event_name != 'push' || steps.timer.outputs.approved == 'true'
         run: google-chrome --version || chromium-browser --version || chromium --version
 
       - name: Run NSW media monitor
+        if: github.event_name != 'push' || steps.timer.outputs.approved == 'true'
         env:
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
         run: python nsw_media_bot.py
 
       - name: Save updated seen-release state
+        if: github.event_name != 'push' || steps.timer.outputs.approved == 'true'
         run: |
           git config user.name "NSW Media Monitor"
           git config user.email "actions@users.noreply.github.com"
@@ -48,5 +82,6 @@ jobs:
             echo "No state change to save."
           else
             git commit -m "Update seen releases"
-            git push
+            git pull --rebase origin main
+            git push origin HEAD:main
           fi
